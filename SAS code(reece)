@@ -1,0 +1,508 @@
+PROC IMPORT DATAFILE="/home/u64621545/SOR2002FILES
+/ProjectC_depression.xls"
+    OUT=WORK.IMPORT
+    DBMS=XLS 
+    REPLACE;
+    SHEET="depression";
+RUN;
+
+
+PROC CONTENTS DATA=WORK.IMPORT;
+    TITLE "Checking Variable Types and Dataset Structure";
+RUN;
+
+
+DATA work.clean_depression;
+    SET WORK.IMPORT;
+    HAMD_num = INPUT(HAMD, 8.);
+    HAMA_num = INPUT(HAMA, 8.);
+    NEURO_num = INPUT(NEURO, 8.);
+    CARROLL_num = INPUT(CARROLL, 8.);
+    CGI_num = INPUT(CGI, 8.);
+    DROP HAMD HAMA NEURO CARROLL CGI;
+    RENAME HAMD_num = HAMD
+           HAMA_num = HAMA
+           NEURO_num = NEURO
+           CARROLL_num = CARROLL
+           CGI_num = CGI;
+RUN;
+
+
+PROC MEANS DATA=work.clean_depression N MEAN MEDIAN STD MIN MAX MAXDEC=2;
+    CLASS GROUP TIME;
+    VAR HAMD HAMA NEURO CARROLL;
+    TITLE "IDA: Summary Statistics for Depression and Anxiety by Group and Time";
+RUN;
+
+/*TABLE 2: PATIENT RETENTION & ATTRITION AUDIT */
+
+PROC MEANS DATA=work.clean_depression NOPRINT NWAY;
+    CLASS TIME GROUP;
+    VAR HAMD;
+    OUTPUT OUT=work.audit_counts N=Complete NMISS=Missing;
+RUN;
+
+/* Reshape into side-by-side Paroxetine vs. Placebo columns to fit in word document */
+PROC SORT DATA=work.audit_counts;
+    BY TIME;
+RUN;
+
+DATA work.table1_sas;
+    MERGE work.audit_counts(WHERE=(GROUP='paroxetine') RENAME=(Complete=Parox_Complete Missing=Parox_Missing))
+          work.audit_counts(WHERE=(GROUP='placebo')    RENAME=(Complete=Plac_Complete  Missing=Plac_Missing));
+    BY TIME;
+
+    /* Map chronological order and trial day labels */
+    LENGTH Visit_Milestone $15 Trial_Day $10;
+    IF TIME = 'baseline'      THEN DO; Visit_Milestone = 'Baseline'; Trial_Day = 'Day 0';  Order = 1; END;
+    ELSE IF TIME = 'visit4'   THEN DO; Visit_Milestone = 'Visit 4';  Trial_Day = 'Day 4';  Order = 2; END;
+    ELSE IF TIME = 'visit5'   THEN DO; Visit_Milestone = 'Visit 5';  Trial_Day = 'Day 8';  Order = 3; END;
+    ELSE IF TIME = 'visit6'   THEN DO; Visit_Milestone = 'Visit 6';  Trial_Day = 'Day 12'; Order = 4; END;
+
+    /* Compute retention percentages and combined totals */
+    Parox_Retention = (Parox_Complete / 20) * 100;
+    Plac_Retention  = (Plac_Complete  / 20) * 100;
+    Total_Complete  = Parox_Complete + Plac_Complete;
+    Total_Retention = (Total_Complete / 40) * 100;
+RUN;
+
+PROC SORT DATA=work.table2_sas;
+    BY Order;
+RUN;
+
+/* 3. Print the finished Table 2 with column sums */
+PROC PRINT DATA=work.table1_sas NOOBS LABEL;
+    VAR Visit_Milestone Trial_Day
+        Parox_Complete Parox_Missing Parox_Retention
+        Plac_Complete  Plac_Missing  Plac_Retention
+        Total_Complete Total_Retention;
+    SUM Parox_Complete Parox_Missing Plac_Complete Plac_Missing Total_Complete;
+    FORMAT Parox_Retention Plac_Retention Total_Retention 5.1;
+    LABEL Visit_Milestone = "Visit Milestone"
+          Trial_Day       = "Trial Day"
+          Parox_Complete  = "Paroxetine Complete (n)"
+          Parox_Missing   = "Paroxetine Missing (n)"
+          Parox_Retention = "Paroxetine Retention (%)"
+          Plac_Complete   = "Placebo Complete (n)"
+          Plac_Missing    = "Placebo Missing (n)"
+          Plac_Retention  = "Placebo Retention (%)"
+          Total_Complete  = "Total Complete (N)"
+          Total_Retention = "Total Retention (%)";
+    TITLE "Table 1: Patient Retention and Missing Observation Audit by Treatment Group and Visit";
+RUN;
+RUN;
+
+/*SECTION 2.2: DISTRIBUTIONAL & NORMALITY ASSESSMENT (FIGURE 1)*/
+ODS GRAPHICS ON;
+
+PROC UNIVARIATE DATA=work.clean_depression NORMALTEST;
+    CLASS GROUP;
+    VAR HAMD;
+    HISTOGRAM HAMD / NORMAL(MU=EST SIGMA=EST COLOR=BLUE)
+                     ODSTITLE="Figure 1: Distribution of HAMD Scores by Treatment Group";
+    INSET N MEAN STD SKEWNESS / POSITION=NE;
+    TITLE "Section 2.2: Normality Diagnostics and Distribution of HAMD by Group";
+RUN;
+
+/*TABLE 3: GOODNESS-OF-FIT NORMALITY TESTS */
+ODS SELECT NONE;
+PROC UNIVARIATE DATA=work.clean_depression NORMALTEST;
+    CLASS GROUP;
+    VAR HAMD;
+    ODS OUTPUT TestsForNormality=work.normality_results;
+RUN;
+ODS SELECT ALL;
+
+DATA work.table3_sas;
+    SET work.normality_results;
+    WHERE Test IN ('Kolmogorov-Smirnov', 'Cramer-von Mises', 'Anderson-Darling');
+    
+    LENGTH Decision $30;
+    IF pValue < 0.05 THEN Decision = "Reject H0 (Non-normal)";
+    ELSE Decision = "Fail to reject H0 (Normal)";
+RUN;
+/* Illustrative SAS Code: Descriptive Summary Statistics and Boxplots */
+PROC MEANS DATA=work.clean_depression N MEAN STD MEDIAN MIN MAX MAXDEC=2;
+    CLASS GROUP TIME;
+    VAR HAMD HAMA;
+RUN;
+
+PROC PRINT DATA=work.table3_sas NOOBS LABEL;
+    VAR GROUP Test TestLab Stat pValue Decision;
+    FORMAT Stat 6.4 pValue 6.4;
+    LABEL GROUP    = "Treatment Group"
+          Test     = "Goodness-of-Fit Test"
+          TestLab  = "Statistic Symbol"
+          Stat     = "Statistic Value"
+          pValue   = "p-Value (Pr > Stat)"
+          Decision = "Decision at alpha = 0.05";
+    TITLE "Table 2: Goodness-of-Fit Normality Test Results for HAMD Scores";
+RUN;
+
+
+/* CATEGORICAL FREQUENCY TABLES & MISSING DATA AUDIT */
+PROC FREQ DATA=work.clean_depression;
+    TABLES GROUP*TIME / NOCUM NOPERCENT MISSING;
+    TABLES CGI / MISSPRINT;
+    TITLE "IDA: Frequency Counts and Missing Data Audit";
+RUN;
+
+
+PROC SGPLOT DATA=work.clean_depression;
+    WHERE TIME = 'visit5'; /* Filtering for Visit 5 */
+    VBOX HAMD / CATEGORY=GROUP;
+    TITLE "IDA Figure 1: Distribution of HAMD Scores at Visit 5 by Treatment Group";
+    XAXIS LABEL="Treatment Group";
+    YAXIS LABEL="Hamilton Depression Rating (HAMD)";
+RUN;
+
+/*ONE-WAY ANOVA (PLACEBO) Testing if depression scores escalate over time for the placebo group*/
+
+
+PROC ANOVA DATA=work.clean_depression;
+    WHERE GROUP = 'placebo';
+    CLASS TIME;              
+    MODEL HAMD = TIME;       
+    MEANS TIME / TUKEY;      
+    TITLE "One-Way ANOVA: HAMD Scores Across Visits (Placebo Group)";
+RUN;
+
+/* DEFINITIVE ANALYSIS - ONE-WAY ANOVA (PAROXETINE) Testing if depression scores change over time for the paroxetine group */
+PROC ANOVA DATA=work.clean_depression;
+    WHERE GROUP = 'paroxetine';
+    CLASS TIME;
+    MODEL HAMD = TIME;
+    MEANS TIME / TUKEY;
+    TITLE "One-Way ANOVA: HAMD Scores Across Visits (Paroxetine Group)";
+RUN;
+/* Comparing Paroxetine vs Placebo HAMD scores at Visit 5 */
+/* Parametric Test */
+PROC TTEST DATA=work.clean_depression;
+    WHERE TIME = 'visit5';
+    CLASS GROUP; /* The two groups being compared */
+    VAR HAMD;    /* The continuous outcome variable */
+    TITLE "Two-Sample t-test: Paroxetine vs Placebo at Visit 5";
+RUN;
+
+/* Non-Parametric Test */
+PROC NPAR1WAY DATA=work.clean_depression WILCOXON;
+    WHERE TIME = 'visit5';
+    CLASS GROUP;
+    VAR HAMD;
+    TITLE "Wilcoxon Rank-Sum Test: Paroxetine vs Placebo at Visit 5";
+RUN;
+/* Testing the relationship between HAMD and HAMA*/
+PROC CORR DATA=work.clean_depression PEARSON SPEARMAN;
+    VAR HAMD HAMA;
+    TITLE "Correlation Analysis: Depression vs. Anxiety";
+RUN;
+
+/* CHI-SQUARE TEST Testing association between Treatment Group and CGI */
+PROC FREQ DATA=work.clean_depression;
+    TABLES GROUP*CGI / CHISQ EXPECTED CELLCHI2;
+    TITLE "Chi-Square Test: Treatment Group vs Clinical Impression";
+RUN;
+
+
+/*TABLE 4: SUMMARY STATISTICS BY OUTCOME, GROUP & VISIT*/
+
+/* 1. Compute summary statistics silently across GROUP and TIME */
+PROC MEANS DATA=work.clean_depression NOPRINT NWAY;
+    CLASS GROUP TIME;
+    VAR HAMD HAMA;
+    OUTPUT OUT=work.means_raw
+        N      = N_HAMD N_HAMA
+        MEAN   = Mean_HAMD Mean_HAMA
+        STD    = SD_HAMD SD_HAMA
+        MEDIAN = Med_HAMD Med_HAMA
+        MIN    = Min_HAMD Min_HAMA
+        MAX    = Max_HAMD Max_HAMA;
+RUN;
+
+/* 2. Reshape into chronological rows for HAMD followed by HAMA */
+DATA work.table4_sas;
+    SET work.means_raw;
+    LENGTH Outcome $20 Treatment $12 Visit $10;
+
+    IF GROUP = 'paroxetine'   THEN DO; Treatment = 'Paroxetine'; Grp_Ord = 1; END;
+    ELSE IF GROUP = 'placebo' THEN DO; Treatment = 'Placebo';    Grp_Ord = 2; END;
+
+    IF TIME = 'baseline'      THEN DO; Visit = 'Baseline'; Vis_Ord = 1; END;
+    ELSE IF TIME = 'visit4'   THEN DO; Visit = 'Visit 4';  Vis_Ord = 2; END;
+    ELSE IF TIME = 'visit5'   THEN DO; Visit = 'Visit 5';  Vis_Ord = 3; END;
+    ELSE IF TIME = 'visit6'   THEN DO; Visit = 'Visit 6';  Vis_Ord = 4; END;
+
+    /* Row entry for HAMD */
+    Outcome = 'HAMD (Depression)'; Out_Ord = 1;
+    N = N_HAMD; Mean = Mean_HAMD; SD = SD_HAMD;
+    Median = Med_HAMD; Min = Min_HAMD; Max = Max_HAMD;
+    OUTPUT;
+
+    /* Row entry for HAMA */
+    Outcome = 'HAMA (Anxiety)'; Out_Ord = 2;
+    N = N_HAMA; Mean = Mean_HAMA; SD = SD_HAMA;
+    Median = Med_HAMA; Min = Min_HAMA; Max = Max_HAMA;
+    OUTPUT;
+RUN;
+
+PROC SORT DATA=work.table4_sas;
+    BY Out_Ord Grp_Ord Vis_Ord;
+RUN;
+
+/* 3. Print finished Table 4 with clean headers and 2-decimal rounding */
+PROC PRINT DATA=work.table4_sas NOOBS LABEL;
+    VAR Outcome Treatment Visit N Mean SD Median Min Max;
+    FORMAT N 4.0 Mean SD Median Min Max 6.2;
+    LABEL Outcome   = "Outcome Variable"
+          Treatment = "Treatment Group"
+          Visit     = "Visit Milestone"
+          N         = "Complete N"
+          Mean      = "Mean"
+          SD        = "SD"
+          Median    = "Median"
+          Min       = "Min"
+          Max       = "Max";
+    TITLE "Table 3: Descriptive Summary Statistics for Depression (HAMD) and Anxiety (HAMA)";
+RUN;
+
+/* (FIGURE 2): LONGITUDINAL SIDE-BY-SIDE BOXPLOTS OF HAMD */
+ODS GRAPHICS ON;
+
+PROC SGPLOT DATA=work.clean_depression;
+    VBOX HAMD / CATEGORY=TIME GROUP=GROUP GROUPDISPLAY=CLUSTER;
+    XAXIS LABEL="Trial Visit Milestone"
+          VALUES=('baseline' 'visit4' 'visit5' 'visit6')
+          VALUESDISPLAY=('Baseline (Day 0)' 'Visit 4 (Day 4)' 'Visit 5 (Day 8)' 'Visit 6 (Day 12)');
+    YAXIS LABEL="Hamilton Depression Rating Scale (HAMD)" GRID;
+    KEYLEGEND / TITLE="Treatment Group" LOCATION=INSIDE POSITION=NW ACROSS=1;
+    TITLE "Figure 2: Side-by-Side Boxplots of HAMD Scores Across Visits by Treatment Group";
+RUN;
+/* SPLIT TABLE 1: SEPARATE PAROXETINE & PLACEBO ATTRITION AUDITS SO IT FITS IN THE WORD DOCUMENT NICER */
+
+
+PROC MEANS DATA=work.clean_depression NOPRINT NWAY;
+    CLASS GROUP TIME;
+    VAR HAMD;
+    OUTPUT OUT=work.audit_counts N=Complete NMISS=Missing;
+RUN;
+
+
+DATA work.audit_split;
+    SET work.audit_counts;
+    LENGTH Visit_Milestone $15 Trial_Day $10;
+
+    IF TIME = 'baseline'      THEN DO; Visit_Milestone = 'Baseline'; Trial_Day = 'Day 0';  Order = 1; END;
+    ELSE IF TIME = 'visit4'   THEN DO; Visit_Milestone = 'Visit 4';  Trial_Day = 'Day 4';  Order = 2; END;
+    ELSE IF TIME = 'visit5'   THEN DO; Visit_Milestone = 'Visit 5';  Trial_Day = 'Day 8';  Order = 3; END;
+    ELSE IF TIME = 'visit6'   THEN DO; Visit_Milestone = 'Visit 6';  Trial_Day = 'Day 12'; Order = 4; END;
+
+    Retention = (Complete / 20) * 100;
+RUN;
+
+PROC SORT DATA=work.audit_split;
+    BY GROUP Order;
+RUN;
+
+/* Print Table 1a: Paroxetine Only */
+PROC PRINT DATA=work.audit_split NOOBS LABEL;
+    WHERE GROUP = 'paroxetine';
+    VAR Visit_Milestone Trial_Day Complete Missing Retention;
+    SUM Complete Missing;
+    FORMAT Retention 5.1;
+    LABEL Visit_Milestone = "Visit Milestone"
+          Trial_Day       = "Trial Day"
+          Complete        = "Complete (n)"
+          Missing         = "Missing (n)"
+          Retention       = "Retention (%)";
+    TITLE "Table 1a: Patient Retention and Missing Observation Audit – Paroxetine Group";
+RUN;
+
+/* Print Table 1b: Placebo Only */
+PROC PRINT DATA=work.audit_split NOOBS LABEL;
+    WHERE GROUP = 'placebo';
+    VAR Visit_Milestone Trial_Day Complete Missing Retention;
+    SUM Complete Missing;
+    FORMAT Retention 5.1;
+    LABEL Visit_Milestone = "Visit Milestone"
+          Trial_Day       = "Trial Day"
+          Complete        = "Complete (n)"
+          Missing         = "Missing (n)"
+          Retention       = "Retention (%)";
+    TITLE "Table 1b: Patient Retention and Missing Observation Audit – Placebo Group";
+RUN;
+
+/* Step 1: Spearman Rank Correlation across all complete observations (N = 135) */
+PROC CORR DATA=work.clean_depression SPEARMAN;
+    VAR HAMD HAMA;
+    TITLE "Spearman Rank Correlation Between HAMD and HAMA";
+RUN;
+
+/* Figure 3: Co-Movement Scatterplot of HAMD vs. HAMA Across All Visits */
+PROC SGPLOT DATA=work.clean_depression;
+    SCATTER X=HAMA Y=HAMD / GROUP=GROUP MARKERATTRS=(SIZE=8 SYMBOL=CIRCLEFILLED);
+    LOESS   X=HAMA Y=HAMD / GROUP=GROUP NOMARKERS LINEATTRS=(THICKNESS=2);
+    XAXIS LABEL="Hamilton Anxiety Rating Scale (HAMA)" GRID;
+    YAXIS LABEL="Hamilton Depression Rating Scale (HAMD)" GRID;
+    KEYLEGEND / TITLE="Treatment Group" LOCATION=INSIDE POSITION=NW ACROSS=1;
+    TITLE "Figure 3: Co-Movement of Depression (HAMD) and Anxiety (HAMA) Across All Visits";
+RUN;
+
+/* Create binary (1/0) indicator variables for categorical GROUP */
+DATA work.reg_depression;
+    SET work.clean_depression;
+    IF GROUP = 'paroxetine' THEN DO;
+        x1_placebo = 0;
+        x2         = 1; /* Active treatment indicator (1 = paroxetine, 0 = placebo) */
+    END;
+    ELSE IF GROUP = 'placebo' THEN DO;
+        x1_placebo = 1; /* Reference category */
+        x2         = 0;
+    END;
+RUN;
+
+/* (Simple Dummy OLS) and Model 2 (Multiple OLS) at visit5 */
+PROC REG DATA=work.reg_depression;
+    WHERE TIME = 'visit5';
+    Model_1: MODEL HAMD = x2 / CLB;
+    Model_2: MODEL HAMD = x2 HAMA / CLB VIF DW;
+    OUTPUT OUT=work.reg_diagnostics R=Residual P=Predicted;
+    TITLE "Linear Regression Models Predicting visit5 HAMD";
+RUN;
+QUIT;
+
+/* Linear Regression Fit by Treatment Group */
+PROC SGPLOT DATA=work.reg_depression;
+    WHERE TIME = 'visit5';
+    REG X=HAMA Y=HAMD / GROUP=GROUP CLM LINEATTRS=(THICKNESS=2);
+    XAXIS LABEL="Day 8 Hamilton Anxiety Rating Scale (HAMA)" GRID;
+    YAXIS LABEL="Day 8 Hamilton Depression Rating Scale (HAMD)" GRID;
+    KEYLEGEND / TITLE="Treatment Group" LOCATION=INSIDE POSITION=NW ACROSS=1;
+    TITLE "Figure 4: Day 8 (visit5) Linear Regression of HAMD on HAMA by Treatment Group";
+RUN;
+
+/* Residual Diagnostics for Multiple Regression Model 2 */
+PROC SGPLOT DATA=work.reg_diagnostics;
+    SCATTER X=Predicted Y=Residual / GROUP=GROUP MARKERATTRS=(SIZE=8 SYMBOL=CIRCLEFILLED);
+    REFLINE 0 / AXIS=Y LINEATTRS=(PATTERN=SHORTDASH COLOR=BLACK);
+    XAXIS LABEL="Model 2 Predicted Day 8 HAMD Score" GRID;
+    YAXIS LABEL="Regression Residual (Observed - Predicted)" GRID;
+    KEYLEGEND / TITLE="Treatment Group" LOCATION=INSIDE POSITION=NW ACROSS=1;
+    TITLE "Figure 5a: Model 2 Residuals vs. Predicted Values (visit5)";
+RUN;
+
+PROC UNIVARIATE DATA=work.reg_diagnostics NORMALTEST;
+    VAR Residual;
+    QQPLOT Residual / NORMAL(MU=EST SIGMA=EST COLOR=BLUE);
+    TITLE "Figure 5b: Normal Q-Q Plot of Model 2 Residuals";
+RUN;
+
+
+
+
+/*TABLE 8 (FORMATTED OUTPUT): SPEARMAN CORRELATION & REGRESSION MODELS */
+
+/* 1. Create binary (1/0) indicator variables for categorical GROUP */
+DATA work.reg_depression;
+    SET work.clean_depression;
+    IF GROUP = 'paroxetine' THEN DO;
+        x1_placebo = 0;
+        x2         = 1; /* Active treatment indicator (1 = paroxetine, 0 = placebo) */
+    END;
+    ELSE IF GROUP = 'placebo' THEN DO;
+        x1_placebo = 1; /* Reference category */
+        x2         = 0;
+    END;
+RUN;
+
+/* Run Spearman correlation and both visit5 OLS models silently via ODS */
+ODS SELECT NONE;
+
+PROC CORR DATA=work.clean_depression SPEARMAN;
+    VAR HAMD HAMA;
+    ODS OUTPUT SpearmanCorr=work.t8_corr;
+RUN;
+
+PROC REG DATA=work.reg_depression;
+    WHERE TIME = 'visit5';
+    Model_1: MODEL HAMD = x2 / CLB;
+    Model_2: MODEL HAMD = x2 HAMA / CLB;
+    ODS OUTPUT ParameterEstimates=work.t8_params
+               FitStatistics=work.t8_fit
+               ANOVA=work.t8_anova;
+RUN;
+QUIT;
+
+ODS SELECT ALL;
+
+/* Format the Spearman correlation row (N = 135 complete pairs) */
+DATA work.t8_part1;
+    SET work.t8_corr;
+    WHERE Variable = 'HAMD';
+    LENGTH Model_Name $26 Parameter $28 Stat_Str $10 CI_95 $18 Fit_Note $34;
+    Model_Name = "Spearman Correlation";
+    Parameter  = "HAMD vs. HAMA (N = 135)";
+    Estimate   = HAMA;
+    SE         = .;
+    Stat_Str   = "rho";
+    pValue     = PHAMA;
+    CI_95      = "-";
+    Fit_Note   = "Strong positive monotonic link";
+    KEEP Model_Name Parameter Estimate SE Stat_Str pValue CI_95 Fit_Note;
+RUN;
+
+/* Combine overall R-Square and F-test summaries for Model 1 and Model 2 */
+DATA work.t8_model_fit;
+    MERGE work.t8_fit(WHERE=(Label2='R-Square') RENAME=(nValue2=R2))
+          work.t8_anova(WHERE=(Source='Model') RENAME=(FValue=Model_F ProbF=Model_p));
+    BY Model;
+    LENGTH Fit_Summary $34;
+    Fit_Summary = CAT("R2=", STRIP(PUT(R2, 5.3)),
+                      ", F=", STRIP(PUT(Model_F, 6.2)),
+                      " (p=", STRIP(PUT(Model_p, PVALUE6.4)), ")");
+    KEEP Model Fit_Summary;
+RUN;
+
+/* Format regression parameter rows for Model 1 and Model 2 (visit5, N = 31) */
+DATA work.t8_part2;
+    MERGE work.t8_params work.t8_model_fit;
+    BY Model;
+    LENGTH Model_Name $26 Parameter $28 Stat_Str $10 CI_95 $18 Fit_Note $34;
+
+    IF Model = 'Model_1'      THEN Model_Name = "Model 1: Simple Dummy OLS";
+    ELSE IF Model = 'Model_2' THEN Model_Name = "Model 2: Multiple OLS";
+
+    IF Variable = 'Intercept' THEN Parameter = "Intercept (Placebo Ref., x2=0)";
+    ELSE IF Variable = 'x2'   THEN Parameter = "x2: Treatment (1=Paroxetine)";
+    ELSE IF Variable = 'HAMA' THEN Parameter = "HAMA (Anxiety Score)";
+
+    SE       = StdErr;
+    Stat_Str = CAT("t=", STRIP(PUT(tValue, 6.2)));
+    pValue   = Probt;
+    CI_95    = CAT("[", STRIP(PUT(LowerCL, 6.2)), ", ", STRIP(PUT(UpperCL, 6.2)), "]");
+
+    IF FIRST.Model THEN Fit_Note = Fit_Summary;
+    ELSE Fit_Note = "";
+
+    KEEP Model_Name Parameter Estimate SE Stat_Str pValue CI_95 Fit_Note;
+RUN;
+
+/* Stack correlation and regression rows and suppress repeated model labels */
+DATA work.table8_sas;
+    SET work.t8_part1 work.t8_part2;
+    IF Model_Name = LAG(Model_Name) THEN Model_Name = "";
+RUN;
+
+/* Print finished Table 8(formatted for word) */
+PROC PRINT DATA=work.table8_sas NOOBS LABEL;
+    VAR Model_Name Parameter Estimate SE Stat_Str pValue CI_95 Fit_Note;
+    FORMAT Estimate 7.4 SE 6.2 pValue PVALUE6.4;
+    LABEL Model_Name = "Analytical Model"
+          Parameter  = "Variable / Parameter"
+          Estimate   = "Estimate"
+          SE         = "Std. Error"
+          Stat_Str   = "Test Stat"
+          pValue     = "p-Value"
+          CI_95      = "95% Confidence Interval"
+          Fit_Note   = "Overall Model Fit";
+    TITLE "Table 8: Spearman Correlation (N = 135) and Linear Regression Models Predicting visit5 HAMD (N = 31)";
+RUN;
